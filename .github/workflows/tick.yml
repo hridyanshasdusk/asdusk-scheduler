@@ -1,20 +1,23 @@
 name: tick
+#
 # Server-side scheduler for asdusk.com (Vercel Hobby cron only runs once a day).
-#   every 10 min -> POST /api/meetings/remind-due  (24 h / 1 h reminders, Meet-link follow-ups)
-#   every 30 min -> GET  /api/cron/poll            (mail check + AI drafts; also runs reminders)
-# Auth: Bearer CRON_SECRET (repo secret). The server records X-Asdusk-Trigger so the dashboard can
-# tell scheduled runs from manual ones. Overlaps are handled server-side (run lock + exactly-once claims).
+#   every 5 min -> POST /api/cron/tick   runs the due jobs of every active workspace:
+#                                         reminders on the :00/:10/:20... grid, the mail check at :05 and :35
+#                                         (the same times as the two old calls). The server decides what is due,
+#                                         so a late, early or doubled run never runs a job twice in one slot.
+# The old routes (/api/meetings/remind-due, /api/cron/poll) still work and serve asdusk; this file stops calling them.
+# Auth: Bearer CRON_SECRET (repo secret). X-Asdusk-Trigger tells the dashboard scheduled runs from manual ones.
+# Overlaps are handled server-side (one tick at a time; an overlapping tick answers 200 "skipped").
 on:
   schedule:
-    - cron: "*/10 * * * *"
-    - cron: "5,35 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       job:
-        description: "reminders | mail | both"
+        description: "reminders | mail | both (a manual run starts them now, even when not due)"
         default: "both"
 concurrency:
-  group: tick-${{ github.event.schedule || 'manual' }}
+  group: tick
   cancel-in-progress: false
 jobs:
   tick:
@@ -23,24 +26,22 @@ jobs:
     env:
       CRON_SECRET: ${{ secrets.CRON_SECRET }}
       TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
+      JOB: ${{ inputs.job || 'both' }}
     steps:
-      - name: Meeting reminders
-        if: github.event.schedule == '*/10 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.job != 'mail')
+      - name: Tick
         run: |
+          case "$TRIGGER:$JOB" in
+            schedule:*)     query="" ;;
+            manual:reminders) query="?jobs=reminders&force=1" ;;
+            manual:mail)    query="?jobs=mail_poll&force=1" ;;
+            *)              query="?force=1" ;;
+          esac
           for i in 1 2 3; do
-            code=$(curl -sS -o out.json -w '%{http_code}' -X POST --max-time 60 \
+            code=$(curl -sS -o out.json -w '%{http_code}' -X POST --max-time 75 \
               -H "Authorization: Bearer $CRON_SECRET" -H "X-Asdusk-Trigger: $TRIGGER" \
-              https://asdusk.com/api/meetings/remind-due) || code=000
-            echo "remind-due HTTP $code"  # body not printed: this repo's logs are public
+              "https://asdusk.com/api/cron/tick$query") || code=000
+            echo "cron/tick HTTP $code"  # body not printed: this repo's logs are public
             case "$code" in 200) break ;; 401|404) break ;; esac
             sleep 20
           done
-          test "$code" = 200
-      - name: Mail check
-        if: github.event.schedule == '5,35 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.job != 'reminders')
-        run: |
-          code=$(curl -sS -o out.json -w '%{http_code}' --max-time 120 \
-            -H "Authorization: Bearer $CRON_SECRET" -H "X-Asdusk-Trigger: $TRIGGER" \
-            https://asdusk.com/api/cron/poll) || code=000
-          echo "cron/poll HTTP $code"  # body not printed: this repo's logs are public
           test "$code" = 200
