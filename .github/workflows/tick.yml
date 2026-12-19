@@ -1,0 +1,46 @@
+name: tick
+# Server-side scheduler for asdusk.com (Vercel Hobby cron only runs once a day).
+#   every 10 min -> POST /api/meetings/remind-due  (24 h / 1 h reminders, Meet-link follow-ups)
+#   every 30 min -> GET  /api/cron/poll            (mail check + AI drafts; also runs reminders)
+# Auth: Bearer CRON_SECRET (repo secret). The server records X-Asdusk-Trigger so the dashboard can
+# tell scheduled runs from manual ones. Overlaps are handled server-side (run lock + exactly-once claims).
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+    - cron: "5,35 * * * *"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "reminders | mail | both"
+        default: "both"
+concurrency:
+  group: tick-${{ github.event.schedule || 'manual' }}
+  cancel-in-progress: false
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
+    steps:
+      - name: Meeting reminders
+        if: github.event.schedule == '*/10 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.job != 'mail')
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -sS -o out.json -w '%{http_code}' -X POST --max-time 60 \
+              -H "Authorization: Bearer $CRON_SECRET" -H "X-Asdusk-Trigger: $TRIGGER" \
+              https://asdusk.com/api/meetings/remind-due) || code=000
+            echo "remind-due HTTP $code"  # body not printed: this repo's logs are public
+            case "$code" in 200) break ;; 401|404) break ;; esac
+            sleep 20
+          done
+          test "$code" = 200
+      - name: Mail check
+        if: github.event.schedule == '5,35 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.job != 'reminders')
+        run: |
+          code=$(curl -sS -o out.json -w '%{http_code}' --max-time 120 \
+            -H "Authorization: Bearer $CRON_SECRET" -H "X-Asdusk-Trigger: $TRIGGER" \
+            https://asdusk.com/api/cron/poll) || code=000
+          echo "cron/poll HTTP $code"  # body not printed: this repo's logs are public
+          test "$code" = 200
