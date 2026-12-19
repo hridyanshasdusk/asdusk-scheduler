@@ -4,7 +4,7 @@ name: tick
 #   POST /api/cron/tick runs the due jobs of every active workspace (since 19 Dec: mail check and crew every
 #   5 minutes, reminders every 10). The server decides what is due, so a late, early or doubled tick never runs a
 #   job twice in one slot. GitHub starts scheduled runs only every 20-40 minutes in practice, so each scheduled run
-#   keeps ticking every 2 minutes for about 26 minutes; runs queue behind each other (concurrency below).
+#   keeps ticking every 2 minutes for about 31 minutes; runs queue behind each other (concurrency below), so there is no gap.
 # The old routes (/api/meetings/remind-due, /api/cron/poll) still work and serve asdusk; this file stops calling them.
 # Auth: Bearer CRON_SECRET (repo secret). X-Asdusk-Trigger tells the dashboard scheduled runs from manual ones.
 # Overlaps are handled server-side (one tick at a time; an overlapping tick answers 200 "skipped").
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 36
     env:
       CRON_SECRET: ${{ secrets.CRON_SECRET }}
       TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
@@ -49,9 +49,9 @@ jobs:
           }
           if [ "$TRIGGER" = schedule ]; then
             ok=0
-            for n in $(seq 1 13); do
+            for n in $(seq 1 16); do
               if one; then ok=1; fi
-              if [ "$n" -lt 13 ]; then sleep 120; fi
+              if [ "$n" -lt 16 ]; then sleep 120; fi
             done
             test "$ok" = 1
           else
