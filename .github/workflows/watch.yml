@@ -1,0 +1,23 @@
+name: watch
+# Turns red when the Cloudflare timer had no good call for 15 minutes. GitHub then emails the account that last edited
+# the cron line below. No secret is used. GitHub can start this late, so the email can be late as well.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEALTH: https://asdusk-timer.business-621.workers.dev/health
+    steps:
+      - name: Is the timer healthy?
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$HEALTH") || true
+            [ "$code" = 200 ] && exit 0
+            sleep 15
+          done
+          echo "no good call for 15 minutes (health answered $code)"
+          exit 1
